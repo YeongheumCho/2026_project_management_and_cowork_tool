@@ -10,11 +10,16 @@ from app.schemas.progress_log import (
     ProgressContribution,
     ProgressLogCreate,
     ProgressLogResponse,
+    ProgressStageSummary,
     SubProjectProgressSummary,
 )
+from app.models.time_entry import STAGE_LABELS
 from app.routers.projects._helpers import (
+    ProgressStageGroup,
     _can_edit_subproject_progress,
     _load_subproject,
+    _load_subproject_progress_logs,
+    _progress_stage_groups,
     _recalc_status_and_progress_from_logs,
     _subproject_assignee_ids,
     _sync_subproject_execution_history,
@@ -22,6 +27,9 @@ from app.routers.projects._helpers import (
 
 
 router = APIRouter(tags=["projects"])
+
+# B-124: 진행률 단계 이름. None 은 단계를 고르지 않은 기록.
+PROGRESS_STAGE_LABELS: dict[str | None, str] = {None: "구분 없음", **STAGE_LABELS}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -56,6 +64,7 @@ def create_subproject_progress_log(
         progress_percent=payload.progress_percent,
         comment=payload.comment,
         work_date=payload.work_date,
+        stage=payload.stage,
     )
     db.add(progress_log)
     db.flush()
@@ -102,7 +111,7 @@ def get_subproject_progress_summary(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """하위 프로젝트 진행률이 어떻게 계산됐는지(담당자별 최신 기록의 평균) 보여준다.
+    """하위 프로젝트 진행률이 어떻게 계산됐는지 보여준다 (B-124: 단계별 계산 + 단계 평균).
 
     _recalc_status_and_progress_from_logs 와 같은 규칙으로 계산하며,
     개별 기록 본문이 아닌 담당자별 최신 퍼센트만 노출하므로 참여 인원 누구나 볼 수 있다.
@@ -115,64 +124,52 @@ def get_subproject_progress_summary(
         )
 
     assignee_ids = _subproject_assignee_ids(sp)
-    log_user_ids = set(
-        db.scalars(
-            select(ProgressLog.user_id)
-            .where(ProgressLog.subproject_id == sp.id)
-            .distinct()
-        ).all()
-    )
-    owner_ids = sorted(assignee_ids | log_user_ids)
-    if not owner_ids:
-        return SubProjectProgressSummary(
-            subproject_id=sp.id,
-            progress=float(sp.progress),
-            owner_count=0,
-            share_percent=0,
-            contributions=[],
-        )
+    groups = _progress_stage_groups(_load_subproject_progress_logs(db, sp.id), assignee_ids)
+    if not groups and assignee_ids:
+        # 아직 기록이 없으면 담당자 몫만 0% 로 보여 준다.
+        groups = [ProgressStageGroup(stage=None, owner_ids=sorted(assignee_ids))]
 
-    logs = db.scalars(
-        select(ProgressLog)
-        .where(
-            ProgressLog.subproject_id == sp.id,
-            ProgressLog.user_id.in_(owner_ids),
-        )
-        .order_by(
-            ProgressLog.user_id.asc(),
-            ProgressLog.work_date.desc(),
-            ProgressLog.id.desc(),
-        )
-    ).all()
-    latest_by_user: dict[int, ProgressLog] = {}
-    for log in logs:
-        latest_by_user.setdefault(log.user_id, log)
-
+    owner_ids = sorted({user_id for group in groups for user_id in group.owner_ids})
     users_by_id = {
         user.id: user
         for user in db.scalars(select(User).where(User.id.in_(owner_ids))).all()
-    }
-    share = 100 / len(owner_ids)
-    contributions = []
-    for user_id in owner_ids:
-        latest = latest_by_user.get(user_id)
-        latest_percent = latest.progress_percent if latest else None
-        contributions.append(
-            ProgressContribution(
-                user_id=user_id,
-                user_name=users_by_id[user_id].name if user_id in users_by_id else f"#{user_id}",
-                is_assignee=user_id in assignee_ids,
-                latest_percent=latest_percent,
-                work_date=latest.work_date if latest else None,
-                contributed_percent=round(share * ((latest_percent or 0) / 100), 2),
+    } if owner_ids else {}
+
+    stages: list[ProgressStageSummary] = []
+    for group in groups:
+        contributions = []
+        for user_id in group.owner_ids:
+            latest = group.latest_by_user.get(user_id)
+            latest_percent = latest.progress_percent if latest else None
+            contributions.append(
+                ProgressContribution(
+                    user_id=user_id,
+                    user_name=users_by_id[user_id].name if user_id in users_by_id else f"#{user_id}",
+                    is_assignee=user_id in assignee_ids,
+                    latest_percent=latest_percent,
+                    work_date=latest.work_date if latest else None,
+                    contributed_percent=round(group.share * ((latest_percent or 0) / 100), 2),
+                )
+            )
+        stages.append(
+            ProgressStageSummary(
+                stage=group.stage,
+                stage_label=PROGRESS_STAGE_LABELS.get(group.stage, group.stage or ""),
+                progress=round(group.progress, 2),
+                owner_count=len(group.owner_ids),
+                share_percent=round(group.share, 2),
+                contributions=contributions,
             )
         )
+
+    first = stages[0] if stages else None
     return SubProjectProgressSummary(
         subproject_id=sp.id,
         progress=float(sp.progress),
-        owner_count=len(owner_ids),
-        share_percent=round(share, 2),
-        contributions=contributions,
+        owner_count=first.owner_count if first else 0,
+        share_percent=first.share_percent if first else 0,
+        contributions=first.contributions if first else [],
+        stages=stages,
     )
 
 

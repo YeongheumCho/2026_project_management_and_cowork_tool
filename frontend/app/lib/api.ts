@@ -285,8 +285,13 @@ export type ProgressLog = {
   progress_percent: number;
   comment: string | null;
   work_date: string;
+  /** B-124: 어느 업무 단계의 진행률인지. 비어 있으면 구분 없음. */
+  stage?: ProgressStage | null;
   created_at: string;
 };
+
+/** B-124: 진행률을 기록할 업무 단계 (검증 시간 단계와 같은 값) */
+export type ProgressStage = TimeEntryStage;
 
 export type ProgressContribution = {
   user_id: number;
@@ -297,12 +302,23 @@ export type ProgressContribution = {
   contributed_percent: number;
 };
 
+export type ProgressStageSummary = {
+  stage: ProgressStage | null;
+  stage_label: string;
+  progress: number;
+  owner_count: number;
+  share_percent: number;
+  contributions: ProgressContribution[];
+};
+
 export type SubProjectProgressSummary = {
   subproject_id: number;
   progress: number;
   owner_count: number;
   share_percent: number;
   contributions: ProgressContribution[];
+  /** B-124: 기록이 있는 단계별 진행률. 하위 프로젝트 진행률은 이 값들의 평균. */
+  stages?: ProgressStageSummary[];
 };
 
 export type ProjectMemberTimeSummary = {

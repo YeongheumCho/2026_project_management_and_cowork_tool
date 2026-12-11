@@ -192,6 +192,9 @@ def _ensure_additive_schema_updates() -> None:
             statements.append(
                 "ALTER TABLE progress_logs ADD COLUMN subproject_id INTEGER REFERENCES subprojects(id) ON DELETE CASCADE"
             )
+        # B-124: 진행률 기록의 업무 단계
+        if "stage" not in progress_log_columns:
+            statements.append("ALTER TABLE progress_logs ADD COLUMN stage VARCHAR(20)")
 
     # B-111: 스톱워치가 잰 시간을 검증 시간에 자동으로 더할 위치
     if "work_logs" in table_names:

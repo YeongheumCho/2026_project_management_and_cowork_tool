@@ -30,7 +30,12 @@ import SubProjectListToolbar, {
   splitCompletedSubprojects,
   type SubProjectListFilter,
 } from './SubProjectListToolbar';
-import { matchSubprojectsByQuery, matchSubprojectsByVehicleType } from './ProjectListToolbar';
+import {
+  collectVehicleTypes,
+  matchSubprojectsByQuery,
+  matchSubprojectsByVehicleType,
+} from './ProjectListToolbar';
+import { usesVerifyTags } from '../lib/verifyTag';
 import { exportSubprojectsCsv, exportSubprojectsXlsx } from '../lib/subprojectExport';
 
 const MULTI_ROLE_KEYS = new Set(['verifier_id', 'reviewer_id', 'inreviewer_id']);
@@ -125,6 +130,10 @@ export default function ProjectCard({
   );
   // B-108: 검색어와 이름이 맞는 하위 프로젝트가 있으면 그것만 남긴다.
   // 프로젝트 이름만 맞은 경우(맞는 하위 프로젝트가 없음)에는 전부 보여 준다.
+  // B-125: 검증 유형 프로젝트면 하위 프로젝트에 검증 상태 태그를 붙이고 태그로 거를 수 있게 한다.
+  const showVerifyTags = usesVerifyTags(project.project_type, subprojects);
+  // B-126: 이 프로젝트 하위 프로젝트에 입력된 차종 (카드 안 필터 선택지)
+  const cardVehicleTypes = useMemo(() => collectVehicleTypes([], subprojects), [subprojects]);
   // B-114/B-126: 차종을 골랐으면 그 차종의 하위 프로젝트만 대상으로 삼는다.
   const vehicleMatches = useMemo(
     () => matchSubprojectsByVehicleType(subprojects, vehicleType),
@@ -199,6 +208,7 @@ export default function ProjectCard({
       key={sp.id}
       sp={sp}
       checkboxLabels={checkboxLabels}
+      showVerifyTag={showVerifyTags}
       selectable={selecting}
       selected={selectedIds.has(sp.id)}
       onSelectedChange={toggleSelected}
@@ -402,6 +412,8 @@ export default function ProjectCard({
               onChange={setSubFilter}
               total={subprojects.length}
               visible={visibleSubprojects.length}
+              showVerifyTags={showVerifyTags}
+              vehicleTypes={cardVehicleTypes}
             />
           )}
           {canBulkDelete && (

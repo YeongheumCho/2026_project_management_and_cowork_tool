@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException, status
@@ -20,7 +21,7 @@ from app.models.project import (
     project_participants,
     subproject_assignees,
 )
-from app.models.progress_log import ProgressLog
+from app.models.progress_log import PROGRESS_STAGE_ORDER, ProgressLog
 from app.models.time_entry import (
     STAGE_FIRST_VERIFY,
     STAGE_INREVIEW,
@@ -77,49 +78,91 @@ def _recalc_status_and_progress(sp: SubProject) -> None:
         sp.status = STATUS_PLANNED
 
 
+@dataclass
+class ProgressStageGroup:
+    """B-124: 한 단계(1차 검증·InReview·변경점 검증·구분 없음)의 진행률 계산 결과."""
+
+    stage: str | None
+    owner_ids: list[int]
+    latest_by_user: dict[int, ProgressLog] = field(default_factory=dict)
+
+    @property
+    def share(self) -> float:
+        return 100 / len(self.owner_ids) if self.owner_ids else 0.0
+
+    @property
+    def progress(self) -> float:
+        return sum(
+            self.share * ((self.latest_by_user[user_id].progress_percent if user_id in self.latest_by_user else 0) / 100)
+            for user_id in self.owner_ids
+        )
+
+
+def _load_subproject_progress_logs(db: Session, subproject_id: int) -> list[ProgressLog]:
+    """사람별로 최신 기록이 먼저 오도록 정렬한 하위 프로젝트 진행률 기록."""
+    return list(
+        db.scalars(
+            select(ProgressLog)
+            .where(ProgressLog.subproject_id == subproject_id)
+            .order_by(
+                ProgressLog.user_id.asc(),
+                ProgressLog.work_date.desc(),
+                ProgressLog.id.desc(),
+            )
+        ).all()
+    )
+
+
+def _progress_stage_groups(
+    logs: list[ProgressLog],
+    assignee_ids: set[int],
+) -> list[ProgressStageGroup]:
+    """진행률 기록을 단계별로 나눠 계산한다 (B-124).
+
+    단계 안에서는 예전 규칙 그대로다: 담당자와 그 단계에 기록한 사람 수로 100을 나누고
+    각자 최신 기록을 곱해 더한다. 기록이 하나라도 있는 단계만 돌려준다.
+    단계를 고르지 않은 기록(예전 기록 포함)은 '구분 없음'(stage=None) 한 단계로 본다.
+    logs 는 _load_subproject_progress_logs 처럼 사람별 최신순이어야 한다.
+    """
+    by_stage: dict[str | None, list[ProgressLog]] = {}
+    for log in logs:
+        by_stage.setdefault(log.stage, []).append(log)
+
+    groups: list[ProgressStageGroup] = []
+    for stage in PROGRESS_STAGE_ORDER:
+        stage_logs = by_stage.get(stage)
+        if not stage_logs:
+            continue
+        latest: dict[int, ProgressLog] = {}
+        for log in stage_logs:
+            latest.setdefault(log.user_id, log)
+        owner_ids = sorted(assignee_ids | set(latest))
+        groups.append(ProgressStageGroup(stage=stage, owner_ids=owner_ids, latest_by_user=latest))
+    return groups
+
+
 def _recalc_status_and_progress_from_logs(
     db: Session,
     sp: SubProject,
 ) -> None:
-    progress_user_ids = set(
-        db.scalars(
-            select(ProgressLog.user_id)
-            .where(ProgressLog.subproject_id == sp.id)
-            .distinct()
-        ).all()
-    )
-    progress_owner_ids = sorted(_subproject_assignee_ids(sp) | progress_user_ids)
+    assignee_ids = _subproject_assignee_ids(sp)
+    logs = _load_subproject_progress_logs(db, sp.id)
     was_completed = sp.status == STATUS_COMPLETED
-    if not progress_owner_ids:
+    if not assignee_ids and not logs:
         sp.progress = 0
         sp.status = STATUS_PLANNED
         return
 
-    logs = db.scalars(
-        select(ProgressLog)
-        .where(
-            ProgressLog.subproject_id == sp.id,
-            ProgressLog.user_id.in_(progress_owner_ids),
-        )
-        .order_by(
-            ProgressLog.user_id.asc(),
-            ProgressLog.work_date.desc(),
-            ProgressLog.id.desc(),
-        )
-    ).all()
-    latest_by_user: dict[int, int] = {}
+    # B-124: 하위 프로젝트 진행률 = 기록이 있는 단계들의 진행률 평균.
+    # 단계를 고르지 않은 기록만 있으면 예전과 똑같이 계산된다.
+    groups = _progress_stage_groups(logs, assignee_ids)
     latest_date_by_user = {}
-    for log in logs:
-        if log.user_id not in latest_by_user:
-            latest_by_user[log.user_id] = log.progress_percent
-            latest_date_by_user[log.user_id] = log.work_date
-
-    per_assignee_share = 100 / len(progress_owner_ids)
-    contributed_progress = sum(
-        per_assignee_share * (latest_by_user.get(user_id, 0) / 100)
-        for user_id in progress_owner_ids
-    )
-    sp.progress = round(contributed_progress, 2)
+    for group in groups:
+        for user_id, log in group.latest_by_user.items():
+            previous = latest_date_by_user.get(user_id)
+            if previous is None or log.work_date > previous:
+                latest_date_by_user[user_id] = log.work_date
+    sp.progress = round(sum(group.progress for group in groups) / len(groups), 2) if groups else 0
     if sp.progress >= 100:
         sp.status = STATUS_COMPLETED
         # B-104: 진행률 기록으로 100% 가 되면 그 기록 날짜를 완료일로 남긴다.

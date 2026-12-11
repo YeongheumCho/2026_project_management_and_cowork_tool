@@ -13,11 +13,14 @@ import {
   subprojectStatusLabel,
 } from '../../lib/subprojectStatus';
 import { subprojectFlags } from '../lib/subprojectFlags';
+import { VERIFY_TAG_CLASS, VERIFY_TAG_LABEL, verifyTagOf } from '../lib/verifyTag';
 
 type Props = {
   sp: SubProject;
   /** A-34: 이 프로젝트 템플릿의 체크박스 칸 (키 → 제목) */
   checkboxLabels?: Map<string, string>;
+  /** B-125: 검증 상태 태그를 붙일지 */
+  showVerifyTag?: boolean;
   /** C-17: 일괄 삭제용 선택 */
   selectable?: boolean;
   selected?: boolean;
@@ -32,6 +35,7 @@ type Props = {
 export default function SubProjectListItem({
   sp,
   checkboxLabels = EMPTY_LABELS,
+  showVerifyTag = false,
   selectable = false,
   selected = false,
   onSelectedChange,
@@ -66,6 +70,7 @@ export default function SubProjectListItem({
   const timeMissing =
     !!onOpenTime && (sp.total_minutes ?? 0) === 0 && (sp.status === 'completed' || sp.progress > 0);
   const flags = subprojectFlags(sp, checkboxLabels);
+  const verifyTag = showVerifyTag ? verifyTagOf(sp) : null;
 
   return (
     <li>
@@ -98,6 +103,14 @@ export default function SubProjectListItem({
               >
                 {subprojectStatusLabel(sp)}
               </span>
+              {verifyTag && (
+                <span
+                  className={`rounded-full border px-2.5 py-1 text-tiny font-bold ${VERIFY_TAG_CLASS[verifyTag]}`}
+                  title="1차 검증 상태"
+                >
+                  #{VERIFY_TAG_LABEL[verifyTag]}
+                </span>
+              )}
               {timeMissing && (
                 <span
                   className="rounded-full border border-verify-warn-bg bg-verify-warn-bg px-2.5 py-1 text-tiny font-bold text-verify-warn-fg"

@@ -46,6 +46,10 @@ const TEXT = {
     '여기서는 관리자만 하위 프로젝트를 추가하거나 수정할 수 있습니다.',
 } as const;
 
+// B-122/B-123: 하위 프로젝트를 만들 때는 기능 담당자·검증 담당자를 받지 않는다.
+// 만든 뒤 진행률 기록 창의 '담당자 지정'에서 프로젝트 참여자 누구나 정한다.
+const CREATE_HIDDEN_FIELD_KEYS = new Set(['function_owner', 'verifier_id']);
+
 const SYSTEM_FIELD_MAP: Record<string, keyof FormState> = {
   priority: 'priority',
   controller_name: 'controllerName',
@@ -178,8 +182,21 @@ export default function TeamModal({
     () => new Set(projectParticipants.map((user) => String(user.id))),
     [projectParticipants],
   );
+  // 화면에 보여 줄 칸. 만들 때는 담당자 칸 일부를 뺀다 (B-122/B-123).
+  const formSchema = useMemo(
+    () =>
+      mode === 'create'
+        ? {
+            ...effectiveSchema,
+            fields: effectiveSchema.fields.filter(
+              (field) => !CREATE_HIDDEN_FIELD_KEYS.has(field.key),
+            ),
+          }
+        : effectiveSchema,
+    [effectiveSchema, mode],
+  );
   const fieldValues = useMemo(() => getFieldValues(f), [f]);
-  const requiredFieldMissing = effectiveSchema.fields.some(
+  const requiredFieldMissing = formSchema.fields.some(
     (field) => field.required && !fieldValues[field.key]?.trim(),
   );
   const derivedName = deriveSubprojectName(f, effectiveSchema);
@@ -557,7 +574,7 @@ export default function TeamModal({
         />
 
         <CustomFieldsSection
-          schema={effectiveSchema}
+          schema={formSchema}
           values={fieldValues}
           optionsForField={optionsForField}
           onChange={updateDynamicField}

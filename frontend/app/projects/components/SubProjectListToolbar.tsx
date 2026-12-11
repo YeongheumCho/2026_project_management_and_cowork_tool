@@ -2,6 +2,7 @@
 
 import type { SubProject } from '../../lib/api';
 import { isSubprojectOverdue, todayISODate } from '../../lib/subprojectStatus';
+import { VERIFY_TAG_LABEL, VERIFY_TAGS, verifyTagOf, type VerifyTag } from '../lib/verifyTag';
 
 /**
  * B-92: 하위 프로젝트 목록 정렬·필터.
@@ -23,11 +24,17 @@ export type SubProjectStatusFilter = '' | 'in_progress' | 'completed' | 'planned
 export type SubProjectListFilter = {
   sortKey: SubProjectSortKey;
   status: SubProjectStatusFilter;
+  /** B-125: 검증 상태 태그. 비우면 전체 */
+  verifyTag?: VerifyTag | '';
+  /** B-126: 하위 프로젝트에 입력된 차종. 비우면 전체 */
+  vehicleType?: string;
 };
 
 export const EMPTY_SUBPROJECT_FILTER: SubProjectListFilter = {
   sortKey: 'default',
   status: '',
+  verifyTag: '',
+  vehicleType: '',
 };
 
 const SORT_LABEL: Record<SubProjectSortKey, string> = {
@@ -55,12 +62,22 @@ export function applySubProjectFilter(
   filter: SubProjectListFilter,
   todayIso: string = todayISODate(),
 ): SubProject[] {
-  const filtered =
+  const byStatus =
     filter.status === 'overdue'
       ? subprojects.filter((sp) => isSubprojectOverdue(sp, todayIso))
       : filter.status
         ? subprojects.filter((sp) => sp.status === filter.status)
         : subprojects;
+  const verifyTag = filter.verifyTag ?? '';
+  const vehicleType = (filter.vehicleType ?? '').trim();
+  const filtered =
+    verifyTag || vehicleType
+      ? byStatus.filter(
+          (sp) =>
+            (!verifyTag || verifyTagOf(sp) === verifyTag) &&
+            (!vehicleType || (sp.vehicle_type ?? '').trim() === vehicleType),
+        )
+      : byStatus;
 
   if (filter.sortKey === 'default') return filtered;
 
@@ -100,6 +117,10 @@ type Props = {
   onChange: (next: SubProjectListFilter) => void;
   total: number;
   visible: number;
+  /** B-125: 검증 상태 태그 필터를 보여 줄지 */
+  showVerifyTags?: boolean;
+  /** B-126: 이 프로젝트 하위 프로젝트에 입력된 차종 */
+  vehicleTypes?: string[];
 };
 
 export default function SubProjectListToolbar({
@@ -107,10 +128,14 @@ export default function SubProjectListToolbar({
   onChange,
   total,
   visible,
+  showVerifyTags = false,
+  vehicleTypes = [],
 }: Props) {
   const changed =
     value.sortKey !== EMPTY_SUBPROJECT_FILTER.sortKey ||
-    value.status !== EMPTY_SUBPROJECT_FILTER.status;
+    value.status !== EMPTY_SUBPROJECT_FILTER.status ||
+    !!value.verifyTag ||
+    !!value.vehicleType;
 
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -131,6 +156,40 @@ export default function SubProjectListToolbar({
           </option>
         ))}
       </select>
+
+      {showVerifyTags && (
+        <select
+          value={value.verifyTag ?? ''}
+          onChange={(event) =>
+            onChange({ ...value, verifyTag: event.target.value as VerifyTag | '' })
+          }
+          className={controlClass}
+          aria-label="검증 상태 태그 필터"
+        >
+          <option value="">전체 검증 상태</option>
+          {VERIFY_TAGS.map((tag) => (
+            <option key={tag} value={tag}>
+              {VERIFY_TAG_LABEL[tag]}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {(vehicleTypes.length > 0 || !!value.vehicleType) && (
+        <select
+          value={value.vehicleType ?? ''}
+          onChange={(event) => onChange({ ...value, vehicleType: event.target.value })}
+          className={controlClass}
+          aria-label="하위 프로젝트 차종 필터"
+        >
+          <option value="">전체 차종</option>
+          {vehicleTypes.map((vehicleType) => (
+            <option key={vehicleType} value={vehicleType}>
+              {vehicleType}
+            </option>
+          ))}
+        </select>
+      )}
 
       <select
         value={value.sortKey}
