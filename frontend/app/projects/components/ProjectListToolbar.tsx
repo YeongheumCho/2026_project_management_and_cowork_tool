@@ -23,6 +23,8 @@ export type ProjectListFilter = {
   queryScope: ProjectQueryScope;
   projectType: string;
   majorProjectId: number | '';
+  /** B-114/B-126: 차종. 비우면 전체 */
+  vehicleType: string;
   sortKey: ProjectSortKey;
 };
 
@@ -31,6 +33,7 @@ export const EMPTY_PROJECT_LIST_FILTER: ProjectListFilter = {
   queryScope: 'all',
   projectType: '',
   majorProjectId: '',
+  vehicleType: '',
   sortKey: 'default',
 };
 
@@ -62,6 +65,8 @@ type Props = {
   onChange: (next: ProjectListFilter) => void;
   projects: Project[];
   majorProjects: MajorProject[];
+  /** B-114/B-126: 고를 수 있는 차종 (프로젝트 차종 세트 + 하위 프로젝트 차종) */
+  vehicleTypes?: string[];
   visibleCount: number;
 };
 
@@ -70,6 +75,7 @@ export default function ProjectListToolbar({
   onChange,
   projects,
   majorProjects,
+  vehicleTypes = [],
   visibleCount,
 }: Props) {
   const projectTypes = useMemo(
@@ -77,7 +83,10 @@ export default function ProjectListToolbar({
     [projects],
   );
   const isFiltered =
-    value.query.trim() !== '' || value.projectType !== '' || value.majorProjectId !== '';
+    value.query.trim() !== '' ||
+    value.projectType !== '' ||
+    value.majorProjectId !== '' ||
+    value.vehicleType !== '';
 
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-white px-4 py-3">
@@ -135,6 +144,22 @@ export default function ProjectListToolbar({
           </option>
         ))}
       </select>
+      {(vehicleTypes.length > 0 || value.vehicleType !== '') && (
+        <select
+          value={value.vehicleType}
+          onChange={(event) => onChange({ ...value, vehicleType: event.target.value })}
+          aria-label="차종 필터"
+          title="고른 차종이 들어 있는 프로젝트만 보이고, 카드 안에서도 그 차종의 하위 프로젝트만 보입니다."
+          className={controlClass}
+        >
+          <option value="">전체 차종</option>
+          {vehicleTypes.map((vehicleType) => (
+            <option key={vehicleType} value={vehicleType}>
+              {vehicleType}
+            </option>
+          ))}
+        </select>
+      )}
       <select
         value={value.sortKey}
         onChange={(event) =>
@@ -181,10 +206,46 @@ export function matchSubprojectsByQuery<T extends Pick<SubProject, 'name'>>(
   return subprojects.filter((subproject) => subproject.name.toLowerCase().includes(query));
 }
 
+/** B-114/B-126: 차종 비교용 정리 (앞뒤 공백만 뺀다) */
+function normalizeVehicleType(value?: string | null) {
+  return (value ?? '').trim();
+}
+
+/** B-114/B-126: 프로젝트 차종 세트와 하위 프로젝트에 쓰인 차종을 모은다. */
+export function collectVehicleTypes(
+  projects: Pick<Project, 'vehicle_sets'>[],
+  subprojects: Pick<SubProject, 'vehicle_type'>[] = [],
+): string[] {
+  const values = new Set<string>();
+  for (const project of projects) {
+    for (const set of project.vehicle_sets ?? []) {
+      const vehicleType = normalizeVehicleType(set.vehicle_type);
+      if (vehicleType) values.add(vehicleType);
+    }
+  }
+  for (const subproject of subprojects) {
+    const vehicleType = normalizeVehicleType(subproject.vehicle_type);
+    if (vehicleType) values.add(vehicleType);
+  }
+  return Array.from(values).sort((left, right) => left.localeCompare(right, 'ko'));
+}
+
+/** B-114/B-126: 차종이 같은 하위 프로젝트만 돌려준다. 차종을 고르지 않았으면 그대로. */
+export function matchSubprojectsByVehicleType<T extends Pick<SubProject, 'vehicle_type'>>(
+  subprojects: T[],
+  vehicleType: string,
+): T[] {
+  const target = normalizeVehicleType(vehicleType);
+  if (!target) return subprojects;
+  return subprojects.filter(
+    (subproject) => normalizeVehicleType(subproject.vehicle_type) === target,
+  );
+}
+
 export function applyProjectListFilter(
   projects: Project[],
   filter: ProjectListFilter,
-  subprojectsByProject: Map<number, Pick<SubProject, 'name'>[]> = new Map(),
+  subprojectsByProject: Map<number, Pick<SubProject, 'name' | 'vehicle_type'>[]> = new Map(),
 ): Project[] {
   const query = filter.query.trim().toLowerCase();
   const scope = filter.queryScope ?? 'all';
@@ -199,6 +260,16 @@ export function applyProjectListFilter(
     if (filter.projectType && project.project_type !== filter.projectType) return false;
     if (filter.majorProjectId !== '' && project.major_project_id !== filter.majorProjectId) {
       return false;
+    }
+    const vehicleType = normalizeVehicleType(filter.vehicleType);
+    if (vehicleType) {
+      const inSets = (project.vehicle_sets ?? []).some(
+        (set) => normalizeVehicleType(set.vehicle_type) === vehicleType,
+      );
+      const inSubprojects =
+        matchSubprojectsByVehicleType(subprojectsByProject.get(project.id) ?? [], vehicleType)
+          .length > 0;
+      if (!inSets && !inSubprojects) return false;
     }
     return true;
   });

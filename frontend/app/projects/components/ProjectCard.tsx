@@ -11,6 +11,7 @@ import {
   type UserBrief,
 } from '../../lib/api';
 import ProgressBar from '../../components/ProgressBar';
+import ConfirmDialog from '../../components/ConfirmDialog';
 import { colorForId } from '../../components/AppShell/colors';
 import {
   isLegacyTemplateForProject,
@@ -22,13 +23,14 @@ import {
   todayISODate,
 } from '../../lib/subprojectStatus';
 import SubProjectListItem from './SubProjectListItem';
+import { checkboxLabelsFromSchemas } from '../lib/subprojectFlags';
 import SubProjectListToolbar, {
   applySubProjectFilter,
   EMPTY_SUBPROJECT_FILTER,
   splitCompletedSubprojects,
   type SubProjectListFilter,
 } from './SubProjectListToolbar';
-import { matchSubprojectsByQuery } from './ProjectListToolbar';
+import { matchSubprojectsByQuery, matchSubprojectsByVehicleType } from './ProjectListToolbar';
 import { exportSubprojectsCsv, exportSubprojectsXlsx } from '../lib/subprojectExport';
 
 const MULTI_ROLE_KEYS = new Set(['verifier_id', 'reviewer_id', 'inreviewer_id']);
@@ -46,6 +48,8 @@ type Props = {
   isOpen: boolean;
   /** B-108: 프로젝트 목록 검색어. 이름이 맞는 하위 프로젝트가 있으면 그것만 보여 준다. */
   subprojectQuery?: string;
+  /** B-114/B-126: 목록에서 고른 차종. 고르면 그 차종의 하위 프로젝트만 보여 준다. */
+  vehicleType?: string;
   /** B-107: 개요 탭 카드에서 넘어왔을 때 잠깐 강조한다. */
   highlighted?: boolean;
   onToggle: (projectId: number) => void;
@@ -58,6 +62,8 @@ type Props = {
   onEditProject: (project: Project) => void;
   onDeleteProject: (project: Project) => void;
   onDuplicateProject: (project: Project) => void;
+  /** C-17: 고른 하위 프로젝트 일괄 삭제. 실패하면 오류 문구를 돌려준다. */
+  onDeleteSubs?: (subprojectIds: number[]) => Promise<string | null>;
 };
 
 export default function ProjectCard({
@@ -71,6 +77,7 @@ export default function ProjectCard({
   canManageSubprojects,
   isOpen,
   subprojectQuery = '',
+  vehicleType = '',
   highlighted = false,
   onToggle,
   onAddSub,
@@ -81,6 +88,7 @@ export default function ProjectCard({
   onEditProject,
   onDeleteProject,
   onDuplicateProject,
+  onDeleteSubs,
 }: Props) {
   const exportOptions = useMemo(() => {
     const memberFieldKeys = new Set<string>();
@@ -98,20 +106,39 @@ export default function ProjectCard({
     }
     return { memberFieldKeys, users };
   }, [fieldSchemas, project.id, project.major_project_id, users]);
+  // A-34: 이 프로젝트에서 쓰는 템플릿의 체크박스 칸 제목 (카드 표시용)
+  const checkboxLabels = useMemo(
+    () =>
+      checkboxLabelsFromSchemas(
+        fieldSchemas.filter(
+          (schema) =>
+            (project.major_project_id != null &&
+              isTemplateForMajorProject(schema, project.major_project_id)) ||
+            isLegacyTemplateForProject(schema, project.id),
+        ),
+      ),
+    [fieldSchemas, project.id, project.major_project_id],
+  );
   // B-92: 정렬·필터는 이 카드 안에서만 쓰는 화면 상태다. 서버에는 보내지 않는다.
   const [subFilter, setSubFilter] = useState<SubProjectListFilter>(
     EMPTY_SUBPROJECT_FILTER,
   );
   // B-108: 검색어와 이름이 맞는 하위 프로젝트가 있으면 그것만 남긴다.
   // 프로젝트 이름만 맞은 경우(맞는 하위 프로젝트가 없음)에는 전부 보여 준다.
+  // B-114/B-126: 차종을 골랐으면 그 차종의 하위 프로젝트만 대상으로 삼는다.
+  const vehicleMatches = useMemo(
+    () => matchSubprojectsByVehicleType(subprojects, vehicleType),
+    [subprojects, vehicleType],
+  );
+  const vehicleFiltering = vehicleType.trim() !== '';
   const queryMatches = useMemo(
-    () => matchSubprojectsByQuery(subprojects, subprojectQuery),
-    [subprojects, subprojectQuery],
+    () => matchSubprojectsByQuery(vehicleMatches, subprojectQuery),
+    [vehicleMatches, subprojectQuery],
   );
   const searching = queryMatches.length > 0;
   const visibleSubprojects = useMemo(
-    () => applySubProjectFilter(searching ? queryMatches : subprojects, subFilter),
-    [searching, queryMatches, subprojects, subFilter],
+    () => applySubProjectFilter(searching ? queryMatches : vehicleMatches, subFilter),
+    [searching, queryMatches, vehicleMatches, subFilter],
   );
   // C-14: 상태 필터가 '전체'일 때만 완료된 하위 프로젝트를 아래 묶음으로 뺀다.
   // 상태를 골랐으면 고른 것만 보이므로 나누지 않는다.
@@ -133,10 +160,48 @@ export default function ProjectCard({
       return next;
     });
   };
+  // C-17: 여러 개 골라 한 번에 삭제
+  const canBulkDelete = canManageSubprojects && !!onDeleteSubs && subprojects.length > 0;
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState('');
+  // 이미 사라진 항목(다른 사람이 지움 등)은 고른 목록에서 뺀다.
+  const selectedSubprojects = subprojects.filter((sp) => selectedIds.has(sp.id));
+  const toggleSelected = (sp: SubProject, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(sp.id);
+      else next.delete(sp.id);
+      return next;
+    });
+  };
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelectedIds(new Set());
+    setBulkError('');
+  };
+  const confirmBulkDelete = async () => {
+    if (!onDeleteSubs || selectedSubprojects.length === 0) return;
+    setBulkBusy(true);
+    const error = await onDeleteSubs(selectedSubprojects.map((sp) => sp.id));
+    setBulkBusy(false);
+    setBulkConfirmOpen(false);
+    if (error) {
+      setBulkError(error);
+      return;
+    }
+    stopSelecting();
+  };
   const renderItem = (sp: SubProject) => (
     <SubProjectListItem
       key={sp.id}
       sp={sp}
+      checkboxLabels={checkboxLabels}
+      selectable={selecting}
+      selected={selectedIds.has(sp.id)}
+      onSelectedChange={toggleSelected}
       onClick={onOpenSubProgress}
       onOpenTime={onOpenSubTime}
       canEdit={canManageSubprojects}
@@ -239,7 +304,7 @@ export default function ProjectCard({
             <div className="mt-2 space-y-1.5">
               {topMembers.length === 0 ? (
                 <p className="text-micro text-text-subtle">
-                  아직 기록된 작업 시간이 없습니다.
+                  아직 기록된 검증 시간이 없습니다.
                 </p>
               ) : (
                 topMembers.map((member) => (
@@ -270,19 +335,15 @@ export default function ProjectCard({
                   아직 완료 이력이 없습니다.
                 </p>
               ) : (
+                // B-119: 수행 이력은 담당자별 완료 건수만 보여 준다 (시간은 '투입 시간' 카드).
                 topHistoryMembers.map((member) => (
                   <div
                     key={member.user_id}
                     className="flex items-center justify-between gap-3 text-micro text-text-muted"
                   >
-                    <div className="min-w-0">
-                      <p className="truncate">{member.user_name}</p>
-                      <p className="text-tiny text-text-subtle">
-                        완료 {member.completed_count}건
-                      </p>
-                    </div>
+                    <span className="truncate">{member.user_name}</span>
                     <span className="shrink-0 font-semibold text-text">
-                      {formatMinutes(member.total_minutes)}
+                      {member.completed_count}건
                     </span>
                   </div>
                 ))
@@ -343,6 +404,70 @@ export default function ProjectCard({
               visible={visibleSubprojects.length}
             />
           )}
+          {canBulkDelete && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-micro">
+              {selecting ? (
+                <>
+                  <span className="font-semibold text-text">
+                    {selectedSubprojects.length}건 선택
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const shown =
+                        grouped && !completedOpen ? grouped.active : visibleSubprojects;
+                      setSelectedIds(new Set(shown.map((sp) => sp.id)));
+                    }}
+                    className="rounded-lg border border-border bg-white px-3 py-1.5 font-semibold text-text-muted hover:bg-surface-muted"
+                  >
+                    보이는 항목 모두 선택
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    disabled={selectedSubprojects.length === 0}
+                    className="rounded-lg border border-border bg-white px-3 py-1.5 font-semibold text-text-muted hover:bg-surface-muted disabled:opacity-50"
+                  >
+                    선택 해제
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkError('');
+                      setBulkConfirmOpen(true);
+                    }}
+                    disabled={selectedSubprojects.length === 0}
+                    className="rounded-lg border border-verify-fail-bg bg-white px-3 py-1.5 font-bold text-verify-fail-fg hover:bg-verify-fail-bg disabled:opacity-50"
+                  >
+                    선택한 {selectedSubprojects.length}건 삭제
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopSelecting}
+                    className="rounded-lg px-3 py-1.5 font-semibold text-text-subtle hover:bg-surface-muted"
+                  >
+                    취소
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSelecting(true)}
+                  className="rounded-lg border border-border bg-white px-3 py-1.5 font-semibold text-text-muted hover:bg-surface-muted"
+                >
+                  여러 개 골라서 삭제
+                </button>
+              )}
+              {bulkError && (
+                <span className="font-semibold text-verify-fail-fg">{bulkError}</span>
+              )}
+            </div>
+          )}
+          {vehicleFiltering && (
+            <p className="mb-3 rounded-lg bg-brand-soft px-3 py-2 text-micro font-semibold text-brand">
+              차종 &quot;{vehicleType.trim()}&quot; 하위 프로젝트 {vehicleMatches.length}건만 보여 줍니다. (전체 {subprojects.length}건)
+            </p>
+          )}
           {searching && (
             <p className="mb-3 rounded-lg bg-brand-soft px-3 py-2 text-micro font-semibold text-brand">
               검색어 &quot;{subprojectQuery.trim()}&quot; 와 이름이 맞는 하위 프로젝트 {queryMatches.length}건만 보여 줍니다. (전체 {subprojects.length}건)
@@ -399,8 +524,28 @@ export default function ProjectCard({
           )}
         </div>
       )}
+      <ConfirmDialog
+        open={bulkConfirmOpen}
+        title="하위 프로젝트 삭제"
+        description={bulkDeleteDescription(selectedSubprojects)}
+        confirmLabel={`${selectedSubprojects.length}건 삭제`}
+        busy={bulkBusy}
+        onConfirm={() => void confirmBulkDelete()}
+        onClose={() => setBulkConfirmOpen(false)}
+      />
     </section>
   );
+}
+
+/** C-17: 삭제 확인 문구. 이름은 앞의 5건까지만 적는다. */
+function bulkDeleteDescription(subprojects: SubProject[]) {
+  const names = subprojects.slice(0, 5).map((sp) => `· ${sp.name}`);
+  if (subprojects.length > 5) names.push(`외 ${subprojects.length - 5}건`);
+  return [
+    `하위 프로젝트 ${subprojects.length}건을 삭제할까요?`,
+    ...names,
+    '기록된 진행률과 검증 시간도 함께 삭제되며 되돌릴 수 없습니다.',
+  ].join('\n');
 }
 
 // C-14: 완료 묶음을 펼쳐 둔 프로젝트 id. 처음에는 모두 접혀 있다.
@@ -458,14 +603,6 @@ function ActionButton({
 function formatDuration(totalSeconds: number) {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
-  if (hours === 0) return `${minutes}분`;
-  if (minutes === 0) return `${hours}시간`;
-  return `${hours}시간 ${minutes}분`;
-}
-
-function formatMinutes(totalMinutes: number) {
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
   if (hours === 0) return `${minutes}분`;
   if (minutes === 0) return `${hours}시간`;
   return `${hours}시간 ${minutes}분`;

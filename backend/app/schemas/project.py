@@ -29,6 +29,8 @@ VerifyState = Literal[
     "uploaded",
 ]
 
+# 기본 검증 LEVEL 선택지 (프론트엔드 기본 템플릿과 같은 값).
+# 템플릿에서 실마다 선택지를 바꿀 수 있으므로(B-117, 예: PHEV) 저장할 때 이 목록으로 막지 않는다.
 VerificationLevel = Literal["basic", "LV1", "LV2", "BSW", "LV3", "LV4"]
 
 EtcCategory = Literal[
@@ -369,7 +371,8 @@ class _SubProjectKeficoFields(BaseModel):
     controller_country: Optional[str] = Field(default=None, max_length=50)
     to_number: Optional[str] = Field(default=None, max_length=50)
     to_assignee: Optional[str] = Field(default=None, max_length=50)
-    verification_level: Optional[VerificationLevel] = None
+    # B-117: 템플릿 선택지 값을 그대로 받는다 (DB 칸 길이 20자).
+    verification_level: Optional[str] = Field(default=None, max_length=20)
     vehicle_type: Optional[str] = Field(default=None, max_length=50)
     function_name: Optional[str] = Field(default=None, max_length=200)
     function_owner: Optional[int] = None
@@ -502,6 +505,16 @@ class SubProjectUpdate(_SubProjectKeficoFields):
         ):
             raise ValueError("종료일은 시작일 이후여야 합니다.")
         return self
+
+
+class SubProjectBulkDelete(BaseModel):
+    """C-17: 고른 하위 프로젝트를 한 번에 삭제."""
+
+    subproject_ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class SubProjectBulkDeleteResult(BaseModel):
+    deleted: int
 
 
 class AssigneeBrief(BaseModel):

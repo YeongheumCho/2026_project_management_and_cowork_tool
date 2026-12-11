@@ -22,6 +22,7 @@ import VerifyTimeModal from './components/VerifyTimeModal';
 import ProjectListToolbar, {
   EMPTY_PROJECT_LIST_FILTER,
   applyProjectListFilter,
+  collectVehicleTypes,
   matchSubprojectsByQuery,
   type ProjectListFilter,
 } from './components/ProjectListToolbar';
@@ -71,6 +72,11 @@ export default function ProjectsPage() {
   const visibleProjects = useMemo(
     () => applyProjectListFilter(projects, listFilter, byProject),
     [projects, listFilter, byProject],
+  );
+  // B-114/B-126: 차종 필터 선택지
+  const vehicleTypes = useMemo(
+    () => collectVehicleTypes(projects, Array.from(byProject.values()).flat()),
+    [projects, byProject],
   );
 
   // B-108: 하위 프로젝트 이름으로 찾은 프로젝트는 바로 펼쳐서 어디에 있는지 보여 준다.
@@ -178,6 +184,20 @@ export default function ProjectsPage() {
     setProjectModalOpen(true);
   };
 
+  // C-17: 고른 하위 프로젝트 일괄 삭제. 실패하면 카드에 보여 줄 문구를 돌려준다.
+  const deleteSubprojects = async (subprojectIds: number[]): Promise<string | null> => {
+    try {
+      await apiFetch<{ deleted: number }>('/subprojects/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ subproject_ids: subprojectIds }),
+      });
+      await reload();
+      return null;
+    } catch (nextError) {
+      return (nextError as Error).message;
+    }
+  };
+
   const requestDeleteProject = (project: Project) => {
     if (!isAdmin) return;
     setDeleteTarget(project);
@@ -283,6 +303,7 @@ export default function ProjectsPage() {
           onChange={setListFilter}
           projects={projects}
           majorProjects={majorProjects}
+          vehicleTypes={vehicleTypes}
           visibleCount={visibleProjects.length}
         />
       )}
@@ -329,6 +350,7 @@ export default function ProjectsPage() {
             canManageSubprojects={canManageProjectSubprojects(project.id)}
             isOpen={expanded.has(project.id)}
             subprojectQuery={subprojectQuery}
+            vehicleType={listFilter.vehicleType}
             highlighted={highlightId === project.id}
             onToggle={toggleExpand}
             onAddSub={openCreateSub}
@@ -339,6 +361,7 @@ export default function ProjectsPage() {
             onEditProject={openEditProject}
             onDeleteProject={requestDeleteProject}
             onDuplicateProject={requestDuplicateProject}
+            onDeleteSubs={deleteSubprojects}
           />
         ))}
       </div>

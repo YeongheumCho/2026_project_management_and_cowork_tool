@@ -1,7 +1,6 @@
 import type {
   EtcCategory,
   SubProject,
-  VerificationLevel,
   VerifyState,
 } from '../../lib/api';
 
@@ -24,7 +23,7 @@ export type FormState = {
   controllerCountry: string;
   toNumber: string;
   toAssignee: string;
-  verificationLevel: VerificationLevel | '';
+  verificationLevel: string;
   vehicleType: string;
   functionName: string;
   functionOwner: string;
@@ -139,7 +138,7 @@ export function fromSubProject(sp: SubProject): FormState {
     controllerCountry: sp.controller_country ?? '',
     toNumber: sp.to_number ?? '',
     toAssignee: sp.to_assignee ?? '',
-    verificationLevel: (sp.verification_level ?? '') as VerificationLevel | '',
+    verificationLevel: sp.verification_level ?? '',
     vehicleType: sp.vehicle_type ?? '',
     functionName: sp.function_name ?? '',
     functionOwner: sp.function_owner != null ? String(sp.function_owner) : '',

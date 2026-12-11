@@ -1,6 +1,5 @@
 import json
 from collections import defaultdict
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -9,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.dependencies import get_current_user, get_db, require_admin
 from app.models.project import STATUS_PLANNED, Project, SubProject, SubTask
 from app.models.user import User
-from app.models.workflow import WORKLOG_RUNNING, WorkLog
+from app.models.time_entry import SubProjectTimeEntry
 from app.schemas.project import (
     ProjectCreate,
     ProjectMemberTimeSummary,
@@ -30,6 +29,9 @@ from app.routers.projects._helpers import (
 
 
 router = APIRouter(tags=["projects"])
+
+# B-119: 담당자별 검증 시간 기록 없이 예전 칸에만 적힌 시간
+UNASSIGNED_TIME_LABEL = "담당자 미구분"
 
 # 복사본에서는 "설정"만 가져오고 "진행 기록"은 새로 시작하도록 비우는 필드
 _PROGRESS_RESET_FIELDS = {
@@ -304,58 +306,72 @@ def list_project_time_summary(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    now = datetime.now(timezone.utc)
+    """프로젝트 카드의 '투입 시간'.
+
+    B-119: 하위 프로젝트 카드의 '검증 시간' 단계별 합계를 모두 더한 값과 같게 한다.
+    (예전에는 스톱워치 기록만 더해서 하위 프로젝트에 적힌 검증 시간과 맞지 않았다.)
+    사람별 시간은 담당자별 검증 시간 기록에서 모은다. 담당자별 기록 없이 예전 칸에만
+    적힌 시간은 누가 썼는지 알 수 없어 '담당자 미구분' 한 줄로 묶는다.
+    """
     visible_project_ids = _get_visible_project_ids_for_user(db, current_user)
     if current_user.role != "admin" and not visible_project_ids:
         return []
-    rows = db.execute(
-        select(WorkLog, SubProject, User)
-        .join(SubProject, WorkLog.subproject_id == SubProject.id)
-        .join(User, WorkLog.user_id == User.id)
-    ).all()
 
-    per_project_user: dict[int, dict[int, dict[str, int | str]]] = defaultdict(dict)
+    query = select(SubProject).options(
+        selectinload(SubProject.time_entries).selectinload(SubProjectTimeEntry.user)
+    )
+    if current_user.role != "admin":
+        query = query.where(SubProject.project_id.in_(visible_project_ids))
 
-    for work_log, subproject, user in rows:
-        if current_user.role != "admin" and subproject.project_id not in visible_project_ids:
+    project_minutes: dict[int, int] = defaultdict(int)
+    unassigned_minutes: dict[int, int] = defaultdict(int)
+    member_minutes: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    member_names: dict[int, str] = {}
+
+    for subproject in db.scalars(query).all():
+        total = subproject.total_minutes
+        if total <= 0:
             continue
-        duration_sec = work_log.duration_sec
-        if work_log.status == WORKLOG_RUNNING and work_log.current_started_at:
-            duration_sec += max(
-                0,
-                int((now - work_log.current_started_at).total_seconds()),
-            )
+        project_minutes[subproject.project_id] += total
 
-        project_bucket = per_project_user.setdefault(subproject.project_id, {})
-        member_bucket = project_bucket.get(user.id)
-        if member_bucket is None:
-            project_bucket[user.id] = {
-                "user_name": user.name,
-                "total_seconds": duration_sec,
-            }
-        else:
-            member_bucket["total_seconds"] = int(member_bucket["total_seconds"]) + duration_sec
+        entry_total = 0
+        for entry in subproject.time_entries or []:
+            minutes = entry.total_min
+            if minutes <= 0:
+                continue
+            entry_total += minutes
+            member_minutes[subproject.project_id][entry.user_id] += minutes
+            if entry.user is not None:
+                member_names[entry.user_id] = entry.user.name
+        # 기록이 없는 단계는 예전 칸 값으로 합계를 만든다 → 그 몫은 사람을 알 수 없다
+        legacy = total - entry_total
+        if legacy > 0:
+            unassigned_minutes[subproject.project_id] += legacy
 
     summaries: list[ProjectTimeSummary] = []
-    for project_id, members in per_project_user.items():
-        member_summaries = sorted(
-            [
+    for project_id, total in project_minutes.items():
+        members = [
+            ProjectMemberTimeSummary(
+                user_id=user_id,
+                user_name=member_names.get(user_id, "알 수 없음"),
+                total_seconds=minutes * 60,
+            )
+            for user_id, minutes in member_minutes[project_id].items()
+        ]
+        members.sort(key=lambda item: (-item.total_seconds, item.user_name))
+        if unassigned_minutes[project_id] > 0:
+            members.append(
                 ProjectMemberTimeSummary(
-                    user_id=user_id,
-                    user_name=str(data["user_name"]),
-                    total_seconds=int(data["total_seconds"]),
+                    user_id=0,
+                    user_name=UNASSIGNED_TIME_LABEL,
+                    total_seconds=unassigned_minutes[project_id] * 60,
                 )
-                for user_id, data in members.items()
-                if int(data["total_seconds"]) > 0
-            ],
-            key=lambda item: (-item.total_seconds, item.user_name),
-        )
-
+            )
         summaries.append(
             ProjectTimeSummary(
                 project_id=project_id,
-                total_seconds=sum(member.total_seconds for member in member_summaries),
-                members=member_summaries,
+                total_seconds=total * 60,
+                members=members,
             )
         )
 

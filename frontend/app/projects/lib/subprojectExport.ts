@@ -3,8 +3,8 @@
 import { EXPORT_HEADERS as SHARED_EXPORT_HEADERS } from './subprojectCsvColumns';
 import {
   PROJECT_TYPE_LABEL,
-  VERIFICATION_LEVEL_LABEL,
   VERIFY_STATE_LABEL,
+  verificationLevelLabel,
   type Project,
   type SubProject,
 } from '../../lib/api';
@@ -130,7 +130,7 @@ function rowsForProject(
     valueOrEmpty(sp.controller_country),
     valueOrEmpty(sp.to_number),
     valueOrEmpty(sp.to_assignee),
-    sp.verification_level ? VERIFICATION_LEVEL_LABEL[sp.verification_level] : '',
+    verificationLevelLabel(sp.verification_level),
     valueOrEmpty(sp.vehicle_type),
     valueOrEmpty(sp.function_name),
     valueOrEmpty(sp.function_owner),

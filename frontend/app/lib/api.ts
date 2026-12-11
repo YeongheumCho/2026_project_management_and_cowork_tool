@@ -122,7 +122,8 @@ export type SubProject = {
   controller_country?: string | null;
   to_number?: string | null;
   to_assignee?: string | null;
-  verification_level?: VerificationLevel | null;
+  // B-117: 템플릿 선택지에 따라 기본 LEVEL 외의 값(예: PHEV)도 올 수 있다.
+  verification_level?: string | null;
   vehicle_type?: string | null;
   function_name?: string | null;
   function_owner?: number | null;
@@ -646,6 +647,12 @@ export const VERIFICATION_LEVEL_LABEL: Record<VerificationLevel, string> = {
   LV3: 'LV3',
   LV4: 'LV4',
 };
+
+/** 검증 LEVEL 표시 이름. 템플릿에서 추가한 값(예: PHEV)은 그대로 보여 준다. */
+export function verificationLevelLabel(value?: string | null): string {
+  if (!value) return '';
+  return VERIFICATION_LEVEL_LABEL[value as VerificationLevel] ?? value;
+}
 
 export const ETC_CATEGORY_LABEL: Record<EtcCategory, string> = {
   education: '직급별 교육',

@@ -1,8 +1,8 @@
 'use client';
 
 import {
-  VERIFICATION_LEVEL_LABEL,
   VERIFY_STATE_LABEL,
+  verificationLevelLabel,
   type SubProject,
 } from '../../lib/api';
 import { colorForId } from '../../components/AppShell/colors';
@@ -12,9 +12,16 @@ import {
   subprojectBadgeClass,
   subprojectStatusLabel,
 } from '../../lib/subprojectStatus';
+import { subprojectFlags } from '../lib/subprojectFlags';
 
 type Props = {
   sp: SubProject;
+  /** A-34: 이 프로젝트 템플릿의 체크박스 칸 (키 → 제목) */
+  checkboxLabels?: Map<string, string>;
+  /** C-17: 일괄 삭제용 선택 */
+  selectable?: boolean;
+  selected?: boolean;
+  onSelectedChange?: (sp: SubProject, checked: boolean) => void;
   onClick: (sp: SubProject) => void;
   canEdit?: boolean;
   onEdit?: (sp: SubProject) => void;
@@ -24,14 +31,16 @@ type Props = {
 
 export default function SubProjectListItem({
   sp,
+  checkboxLabels = EMPTY_LABELS,
+  selectable = false,
+  selected = false,
+  onSelectedChange,
   onClick,
   onOpenTime,
   canEdit = false,
   onEdit,
 }: Props) {
-  const level = sp.verification_level
-    ? VERIFICATION_LEVEL_LABEL[sp.verification_level]
-    : null;
+  const level = verificationLevelLabel(sp.verification_level) || null;
   const first = sp.first_verify_status
     ? VERIFY_STATE_LABEL[sp.first_verify_status]
     : null;
@@ -56,6 +65,7 @@ export default function SubProjectListItem({
   // B-111: 일을 시작했는데(진행률이 있거나 완료) 검증 시간이 한 번도 안 남았으면 누락으로 보고 알려 준다.
   const timeMissing =
     !!onOpenTime && (sp.total_minutes ?? 0) === 0 && (sp.status === 'completed' || sp.progress > 0);
+  const flags = subprojectFlags(sp, checkboxLabels);
 
   return (
     <li>
@@ -65,6 +75,15 @@ export default function SubProjectListItem({
         }`}
       >
         <div className="flex flex-wrap items-start gap-3">
+          {selectable && (
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={(event) => onSelectedChange?.(sp, event.target.checked)}
+              aria-label={`${sp.name} 선택`}
+              className="mt-1 h-4 w-4 shrink-0 accent-brand"
+            />
+          )}
           <div className={`mt-1 h-2.5 w-2.5 rounded-full ${colorForId(sp.project_id)}`} />
 
           <button
@@ -92,6 +111,15 @@ export default function SubProjectListItem({
                   업로드 완료
                 </span>
               )}
+              {flags.map((flag) => (
+                <span
+                  key={flag.key}
+                  className="rounded-full border border-verify-warn-bg bg-verify-warn-bg px-2.5 py-1 text-tiny font-bold text-verify-warn-fg"
+                  title={flag.detail}
+                >
+                  {flag.label}
+                </span>
+              ))}
             </div>
 
             {metaBits.length > 0 && (
@@ -189,6 +217,8 @@ export default function SubProjectListItem({
     </li>
   );
 }
+
+const EMPTY_LABELS = new Map<string, string>();
 
 function RoleBadge({ label, value }: { label: string; value: string }) {
   return (

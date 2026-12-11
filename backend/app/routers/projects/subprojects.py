@@ -14,7 +14,13 @@ from app.models.project import (
     subproject_assignees,
 )
 from app.models.user import User
-from app.schemas.project import SubProjectCreate, SubProjectResponse, SubProjectUpdate
+from app.schemas.project import (
+    SubProjectBulkDelete,
+    SubProjectBulkDeleteResult,
+    SubProjectCreate,
+    SubProjectResponse,
+    SubProjectUpdate,
+)
 from app.routers.projects._helpers import (
     _check_edit_version,
     _TEMPLATE_BY_TYPE,
@@ -274,4 +280,46 @@ def delete_subproject(
     db.delete(sp)
     db.commit()
     return None
+
+
+@router.post(
+    "/subprojects/bulk-delete",
+    response_model=SubProjectBulkDeleteResult,
+)
+def bulk_delete_subprojects(
+    payload: SubProjectBulkDelete,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """C-17: 고른 하위 프로젝트를 한 번에 지운다 (프로젝트 복사 뒤 필요 없는 항목 정리 등).
+
+    권한 기준은 한 건씩 지울 때와 같다(B-110: 프로젝트 참여자 또는 관리자).
+    한 건이라도 찾을 수 없거나 권한이 없으면 아무것도 지우지 않는다.
+    """
+    ids = list(dict.fromkeys(payload.subproject_ids))
+    subprojects = db.scalars(select(SubProject).where(SubProject.id.in_(ids))).all()
+    if len(subprojects) != len(ids):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="이미 삭제되었거나 찾을 수 없는 하위 프로젝트가 있습니다. 목록을 새로 고친 뒤 다시 시도해 주세요.",
+        )
+
+    project_ids = {sp.project_id for sp in subprojects}
+    projects = db.scalars(
+        select(Project)
+        .options(selectinload(Project.participants))
+        .where(Project.id.in_(project_ids))
+    ).all()
+    projects_by_id = {project.id: project for project in projects}
+    for project_id in project_ids:
+        _ensure_project_participant_write_access(
+            projects_by_id.get(project_id),
+            current_user,
+            detail="프로젝트 참여자만 하위 프로젝트를 삭제할 수 있습니다.",
+        )
+
+    for sp in subprojects:
+        db.delete(sp)
+    db.commit()
+    return SubProjectBulkDeleteResult(deleted=len(subprojects))
 
